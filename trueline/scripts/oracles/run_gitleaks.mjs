@@ -149,6 +149,10 @@ export function projectConfigFor(dir) {
   const { blocks, ignored, wholeFileSkips } = extractProjectAllowlists(readFileSync(projectToml, 'utf8'));
   if (blocks.length === 0) return { ...none, ignored };
 
+  // gitleaks con `[extend] path` eredita le regole della config estesa ma NON le sue
+  // `[[allowlists]]` globali (misurato sul gestionale agenti, S-013: il token demo
+  // dello stack Supabase locale tornava un finding `jwt`). Si ricopiano qui.
+  const trueline = extractProjectAllowlists(readFileSync(GITLEAKS_CONFIG, 'utf8')).blocks;
   const tmp = mkdtempSync(join(tmpdir(), 'trueline-gitleaks-'));
   const config = join(tmp, 'gitleaks.toml');
   writeFileSync(
@@ -157,6 +161,9 @@ export function projectConfigFor(dir) {
       'title = "trueline-gitleaks + allowlist di progetto"\n\n' +
       '[extend]\n' +
       `path = ${JSON.stringify(GITLEAKS_CONFIG.replace(/\\/g, '/'))}\n\n` +
+      '# Allowlist della config di Trueline (non ereditate da [extend]).\n' +
+      trueline.join('\n') +
+      '\n# Allowlist del progetto.\n' +
       blocks.join('\n'),
   );
   return {

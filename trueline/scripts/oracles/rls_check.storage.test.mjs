@@ -67,4 +67,80 @@ test('anti-regressione: migration public (RLS003) -> conteggi public invariati, 
   assert.equal(countRls005(findings), 0, 'nessun RLS005 sullo scope public (additivita\' rispettata)');
 });
 
+// --- Policy AS RESTRICTIVE (falso positivo dal gestionale agenti, migrazione 0700) ---
+// Una policy restrittiva si combina in AND con le permissive: puo' solo togliere
+// accesso, mai concederlo. Le regole che deducono "accesso concesso" (RLS003,
+// RLS004, RLS005) non devono leggerla come apertura.
+const countRule = (findings, id) => findings.filter((f) => f.control_id === id).length;
+
+test('storage AS RESTRICTIVE senza token di isolamento -> 0 RLS005 (testo della migrazione 0700)', () => {
+  const findings = runOnSql(
+    'create policy objects_utente_attivo on storage.objects as restrictive for all to authenticated\n'
+    + '  using ((select public.utente_attivo())) with check ((select public.utente_attivo()));\n',
+  );
+  assert.equal(countRls005(findings), 0, 'policy restrittiva -> non apre il bucket');
+});
+
+test('storage AS RESTRICTIVE maiuscolo, su piu righe, FOR SELECT -> 0 RLS005', () => {
+  const findings = runOnSql(
+    'CREATE POLICY "solo_attivi"\n  ON storage.objects\n  AS\n    RESTRICTIVE\n  FOR SELECT\n'
+    + '  TO authenticated\n  USING ((SELECT public.utente_attivo()));\n',
+  );
+  assert.equal(countRls005(findings), 0, 'AS RESTRICTIVE in qualunque forma -> nessun RLS005');
+});
+
+test('storage stessa policy SENZA as restrictive -> 1 RLS005 (regola non spenta)', () => {
+  const findings = runOnSql(
+    'create policy objects_utente_attivo on storage.objects for all to authenticated\n'
+    + '  using ((select public.utente_attivo())) with check ((select public.utente_attivo()));\n',
+  );
+  assert.equal(countRls005(findings), 1, 'permissiva senza isolamento -> 1 RLS005');
+});
+
+test('storage AS PERMISSIVE esplicito senza isolamento -> 1 RLS005', () => {
+  const findings = runOnSql(
+    'CREATE POLICY p ON storage.objects AS PERMISSIVE FOR SELECT USING (bucket_id = \'foto\');\n',
+  );
+  assert.equal(countRls005(findings), 1, 'AS PERMISSIVE e\' il default: resta un RLS005');
+});
+
+test('restrictive nel predicato (non nella clausola AS) non vale come policy restrittiva', () => {
+  const findings = runOnSql(
+    'CREATE POLICY p ON storage.objects FOR SELECT USING (bucket_id = \'as restrictive\');\n',
+  );
+  assert.equal(countRls005(findings), 1, 'la parola dentro USING non cambia la natura della policy');
+});
+
+test('tabella multi-tenant: policy AS RESTRICTIVE senza tenant -> 0 RLS004, la permissiva resta valutata', () => {
+  const findings = runOnSql(
+    'CREATE TABLE public.clienti (id uuid PRIMARY KEY, owner_id uuid);\n'
+    + 'ALTER TABLE public.clienti ENABLE ROW LEVEL SECURITY;\n'
+    + 'CREATE POLICY clienti_own ON public.clienti FOR ALL USING (owner_id = auth.uid());\n'
+    + 'create policy clienti_utente_attivo on public.clienti as restrictive for all to authenticated\n'
+    + '  using ((select public.utente_attivo())) with check ((select public.utente_attivo()));\n',
+  );
+  assert.equal(countRule(findings, 'RLS004_MISSING_TENANT_PREDICATE'), 0, 'restrittiva -> nessun RLS004');
+  assert.equal(countRule(findings, 'RLS003_PERMISSIVE_TRUE'), 0);
+});
+
+test('tabella multi-tenant: policy permissiva senza tenant -> 1 RLS004 (regola non spenta)', () => {
+  const findings = runOnSql(
+    'CREATE TABLE public.clienti (id uuid PRIMARY KEY, owner_id uuid);\n'
+    + 'ALTER TABLE public.clienti ENABLE ROW LEVEL SECURITY;\n'
+    + 'create policy clienti_utente_attivo on public.clienti for all to authenticated\n'
+    + '  using ((select public.utente_attivo()));\n',
+  );
+  assert.equal(countRule(findings, 'RLS004_MISSING_TENANT_PREDICATE'), 1, 'permissiva -> 1 RLS004');
+});
+
+test('tabella: AS RESTRICTIVE USING (true) -> 0 RLS003 (una restrittiva vera non apre nulla)', () => {
+  const findings = runOnSql(
+    'CREATE TABLE public.documents (id uuid PRIMARY KEY, owner_id uuid);\n'
+    + 'ALTER TABLE public.documents ENABLE ROW LEVEL SECURITY;\n'
+    + 'CREATE POLICY documents_own ON public.documents FOR ALL USING (owner_id = auth.uid());\n'
+    + 'CREATE POLICY documents_noop ON public.documents AS RESTRICTIVE FOR ALL USING (true);\n',
+  );
+  assert.equal(countRule(findings, 'RLS003_PERMISSIVE_TRUE'), 0, 'restrittiva true -> nessun RLS003');
+});
+
 test.after(() => { rmSync(TMP, { recursive: true, force: true }); });

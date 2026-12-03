@@ -196,6 +196,9 @@ function evaluateTable(t, findings) {
   const isMultiTenant = tenantCols.length > 0;
 
   for (const p of t.policies) {
+    // Una policy AS RESTRICTIVE si combina in AND con le permissive: puo' solo
+    // togliere accesso, quindi non e' mai un "accesso concesso" (S4/S5).
+    if (p.restrictive) continue;
     const exprs = [p.using, p.withCheck].filter(Boolean);
     const exprBlob = exprs.join(' ').toLowerCase();
 
@@ -276,6 +279,8 @@ function evaluateTable(t, findings) {
 // -----------------------------------------------------------------------------
 function evaluateStorageObjects(t, findings) {
   for (const p of t.policies) {
+    // AS RESTRICTIVE: restringe soltanto, non apre il bucket (vedi evaluateTable).
+    if (p.restrictive) continue;
     const exprs = [p.using, p.withCheck].filter(Boolean);
     const exprBlob = exprs.join(' ').toLowerCase();
     const hasIsolation = STORAGE_ISOLATION_TOKENS.some((tok) => exprBlob.includes(tok));
@@ -394,6 +399,9 @@ function handleCreatePolicy(st, relPath, tables) {
 
   const using = grabParenExpr(clean, /\bUSING\s*\(/i);
   const withCheck = grabParenExpr(clean, /\bWITH\s+CHECK\s*\(/i);
+  // CREATE POLICY name ON table [AS {PERMISSIVE | RESTRICTIVE}] ...: la clausola AS
+  // sta subito dopo il nome della tabella (mai dentro USING/WITH CHECK).
+  const restrictive = /^\s*AS\s+RESTRICTIVE\b/i.test(clean.slice(m.index + m[0].length));
 
   const policy = {
     name: policyName,
@@ -403,6 +411,7 @@ function handleCreatePolicy(st, relPath, tables) {
     snippet: snippetOf(st.body),
     using,
     withCheck,
+    restrictive,
   };
 
   const t = tables.get(fqn);

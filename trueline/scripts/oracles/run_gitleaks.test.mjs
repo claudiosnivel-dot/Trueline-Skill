@@ -172,3 +172,49 @@ e2e("un'allowlist con paths e senza targetRules e dichiarata come file non scans
   assert.equal(r.status, 0);
   assert.match(r.stderr, /ATTENZIONE: 1 allowlist di progetto con paths e senza targetRules/);
 });
+
+// --- Token demo dello stack Supabase locale con un .gitleaks.toml di progetto ---
+// Falso positivo dal gestionale agenti (S-013): con un `.gitleaks.toml` di progetto la
+// config temporanea estendeva quella di Trueline con `[extend] path`, e gitleaks non
+// eredita le `[[allowlists]]` della config estesa: il token demo (iss=supabase-demo)
+// tornava un finding `jwt`. Il JWT si costruisce a runtime (nessun literal nel sorgente).
+const b64url = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const DEMO_JWT = [
+  b64url({ alg: 'HS256', typ: 'JWT' }),
+  b64url({ iss: 'supabase-demo', role: 'anon', exp: 1983812996 }),
+  'CRXP1A7WOeoJeXxjNni43kdQ' + 'wgnWNReilDMblYTn_I0',
+].join('.');
+
+function makeEnvProject(lines, projectToml) {
+  const dir = mkdtempSync(join(tmpdir(), 'tl-gl-env-'));
+  writeFileSync(join(dir, '.env'), lines.join('\n') + '\n');
+  if (projectToml !== undefined) writeFileSync(join(dir, '.gitleaks.toml'), projectToml);
+  return dir;
+}
+
+e2e('senza .gitleaks.toml il token demo dello stack locale non e un finding (premessa)', () => {
+  const r = runOracle(makeEnvProject([`VITE_SUPABASE_ANON_KEY=${DEMO_JWT}`]));
+  assert.equal(r.status, 0);
+  assert.deepEqual(r.findings, []);
+});
+
+e2e('con un .gitleaks.toml di progetto resta l allowlist di Trueline del token demo', () => {
+  const r = runOracle(makeEnvProject([`VITE_SUPABASE_ANON_KEY=${DEMO_JWT}`], ALLOW_FAKE));
+  assert.equal(r.status, 0);
+  assert.deepEqual(r.findings, [], 'il token demo non deve tornare un finding `jwt`');
+  assert.match(r.stderr, /allowlist di progetto: 1/);
+});
+
+e2e('con un .gitleaks.toml di progetto un segreto vero accanto al token demo resta rilevato', () => {
+  // Caso b.env di gitleaks.toml: l'ago demo appeso al valore non deve spegnere il segreto.
+  const stripe = 'sk_' + 'live_' + '2Wd7Hq3Nx8Cm5Bt1Vy6Zr' + 'c3MiOiJzdXBhYmFzZS1kZW1v';
+  const r = runOracle(makeEnvProject([
+    `VITE_SUPABASE_ANON_KEY=${DEMO_JWT}`,
+    `STRIPE_SECRET_KEY=${stripe}`,
+    `SESSION_SECRET="${OTHER}"`,
+  ], ALLOW_FAKE));
+  assert.equal(r.status, 0);
+  assert.ok(!r.findings.some((f) => f.RuleID === 'jwt'), 'il token demo resta allowlistato');
+  assert.ok(r.findings.some((f) => f.StartLine === 2), 'il segreto della riga 2 resta un finding');
+  assert.ok(r.findings.some((f) => f.RuleID === 'trueline-generic-assigned-secret' && f.StartLine === 3));
+});
